@@ -40,7 +40,6 @@ void main() {
     const int el = min(max(start + p.k0, 0), int(p.IL));
 
     const int window_size = el - bl;
-    const float scale = window_size > 0 ? 1.0 / float(window_size) : 0.0;
     float res;
 
     if (p.op == OP_POOL_AVG) {
@@ -56,11 +55,14 @@ void main() {
         const float cur = float(data_a[p.a_offset + nc * p.IL + uint(i)]);
 
         if (p.op == OP_POOL_AVG) {
-            res += cur * scale;
+            res += cur;
         } else if (p.op == OP_POOL_MAX) {
             res = max(res, cur);
         }
     }
 
+    if (p.op == OP_POOL_AVG && window_size > 0) {
+        res /= float(window_size);
+    }
     data_d[p.d_offset + idx] = D_TYPE(res);
 }
