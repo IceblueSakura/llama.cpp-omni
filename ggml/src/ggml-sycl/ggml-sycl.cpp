@@ -5223,6 +5223,9 @@ static bool ggml_backend_sycl_device_supports_op(ggml_backend_dev_t dev, const g
                 if (a->type == GGML_TYPE_Q1_0 || b->type == GGML_TYPE_Q1_0) {
                     return false;
                 }
+                if (a->type == GGML_TYPE_TQ1_0 || a->type == GGML_TYPE_TQ2_0) {
+                    return false;
+                }
 
                 if (a->ne[3] != b->ne[3]) {
                     return false;

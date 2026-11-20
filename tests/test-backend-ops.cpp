@@ -8953,6 +8953,16 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_mul_mat_rhs_view(1, false));
     test_cases.emplace_back(new test_mul_mat_rhs_view(16, false));
 
+    for (ggml_type type : { GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_XS, GGML_TYPE_TQ1_0, GGML_TYPE_TQ2_0 }) {
+        test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32, 73, 1, 4352, {1, 1}, {1, 1}));
+        test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32, 129, 19, 768, {1, 1}, {1, 1}));
+        test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 4, 2, false, 73, 1, 768, 81));
+        test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 4, 2, false, 129, 19, 768, 137));
+    }
+    for (ggml_type type : { GGML_TYPE_TQ1_0, GGML_TYPE_TQ2_0 }) {
+        test_cases.emplace_back(new test_get_rows(type, 768, 11, 6, 2, 2, true));
+    }
+
     test_cases.emplace_back(new test_mul_mat_hadamard(GGML_TYPE_F32, GGML_TYPE_F32, 256, 1, 256));
     test_cases.emplace_back(new test_mul_mat_hadamard(GGML_TYPE_F32, GGML_TYPE_F32, 512, 1, 512));
     test_cases.emplace_back(new test_mul_mat_hadamard(GGML_TYPE_F32, GGML_TYPE_F32, 128, 32, 128));
