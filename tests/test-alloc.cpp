@@ -262,6 +262,16 @@ static void check_no_overlap(ggml_cgraph * graph) {
 //
 // test cases
 
+static void test_permute_large_metadata() {
+    auto [ctx, graph, ctx_ptr] = make_context();
+    const int64_t extent = (int64_t{1} << 31) + 3;
+    const size_t stride = sizeof(float) * extent;
+    const ggml_tensor * t = ggml_permute(ctx, ggml_new_tensor_2d(ctx, GGML_TYPE_F32, extent, 2), 1, 0, 2, 3);
+    GGML_ASSERT(t->ne[0] == 2 && t->ne[1] == extent);
+    GGML_ASSERT(t->nb[0] == stride && t->nb[1] == sizeof(float));
+    GGML_ASSERT(t->data == nullptr);
+}
+
 // Scenario where the first backend buffer is completely exhausted and there are further
 // tensors which require a second buffer
 static void test_max_size_too_many_tensors() {
@@ -591,6 +601,9 @@ static void run(const char * name, void (*f)()) {
 }
 
 int main() {
+    if (sizeof(size_t) >= 8) {
+        run("test_permute_large_metadata", test_permute_large_metadata);
+    }
     run("test_max_size_too_many_tensors", test_max_size_too_many_tensors);
     run("test_max_size_tensor_too_large", test_max_size_tensor_too_large);
     run("test_tensor_larger_than_max_size", test_tensor_larger_than_max_size);

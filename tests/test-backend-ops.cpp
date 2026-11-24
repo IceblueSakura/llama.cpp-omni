@@ -10203,7 +10203,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_from_file(const c
 }
 
 static bool test_backend(ggml_backend_t backend, ggml_backend_dev_t dev, test_mode mode, const char * op_names_filter, const char * params_filter,
-                         printer * output_printer, const char * test_file_path, int parallel_workers) {
+                         printer * output_printer, const char * test_file_path, int parallel_workers, bool & ran_tests) {
     auto filter_test_cases = [](std::vector<std::unique_ptr<test_case>> & test_cases, const char * params_filter) {
         if (params_filter == nullptr) {
             return;
@@ -10361,7 +10361,32 @@ static bool test_backend(ggml_backend_t backend, ggml_backend_dev_t dev, test_mo
 
         ggml_backend_free(backend_cpu);
 
+        ran_tests = tests_run != 0;
         return n_ok == tests_run;
+    }
+
+    if (op_names_filter || params_filter || test_file_path) {
+        // These modes also treat unsupported cases as successful. Check whether
+        // any case was selected without changing how they report support.
+        const ggml_init_params params = { ggml_tensor_overhead()*128 + ggml_graph_overhead(), nullptr, true };
+        for (auto & test : test_cases) {
+            if (mode == MODE_SUPPORT && test->run_whole_graph()) {
+                continue;
+            }
+            ggml_context_ptr ctx(ggml_init(params));
+            GGML_ASSERT(ctx);
+            test->mode = mode;
+            test->gf = ggml_new_graph(ctx.get());
+            if (test->matches_filter(test->build_graph(ctx.get()), op_names_filter)) {
+                ran_tests = true;
+                break;
+            }
+        }
+        if (!ran_tests) {
+            return true;
+        }
+    } else {
+        ran_tests = !test_cases.empty();
     }
 
     if (mode == MODE_GRAD) {
@@ -10600,6 +10625,17 @@ int main(int argc, char ** argv) {
     // load and enumerate backends
     ggml_backend_load_all();
 
+    if (backend_filter != nullptr) {
+        bool found = false;
+        for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+            found |= strcmp(backend_filter, ggml_backend_dev_name(ggml_backend_dev_get(i))) == 0;
+        }
+        if (!found) {
+            fprintf(stderr, "error: no device named '%s'\n", backend_filter);
+            return 1;
+        }
+    }
+
     // Create printer for output format
     std::unique_ptr<printer> output_printer = create_printer(output_format);
     if (output_printer) {
@@ -10609,6 +10645,8 @@ int main(int argc, char ** argv) {
     output_printer->print_testing_start(testing_start_info(ggml_backend_dev_count()));
 
     size_t n_ok = 0;
+    bool ran_tests = false;
+    const bool require_cases = backend_filter || op_names_filter || params_filter || test_file_path;
 
     for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
         ggml_backend_dev_t dev = ggml_backend_dev_get(i);
@@ -10628,7 +10666,10 @@ int main(int argc, char ** argv) {
         }
 
         ggml_backend_t backend = ggml_backend_dev_init(dev, NULL);
-        GGML_ASSERT(backend != NULL);
+        if (backend == nullptr) {
+            fprintf(stderr, "error: could not initialize device '%s'\n", ggml_backend_dev_name(dev));
+            continue;
+        }
 
         ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
         auto ggml_backend_set_n_threads_fn = (ggml_backend_set_n_threads_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads");
@@ -10643,7 +10684,11 @@ int main(int argc, char ** argv) {
                                                              false, "", ggml_backend_dev_description(dev),
                                                              total / 1024 / 1024, free / 1024 / 1024, true));
 
-        bool ok = test_backend(backend, dev, mode, op_names_filter, params_filter, output_printer.get(), test_file_path, parallel_workers);
+        bool backend_ran_tests = false;
+        bool ok = test_backend(backend, dev, mode, op_names_filter, params_filter, output_printer.get(), test_file_path,
+                               parallel_workers, backend_ran_tests);
+        ran_tests |= backend_ran_tests;
+        ok &= backend_filter == nullptr || backend_ran_tests;
 
         if (ok) {
             n_ok++;
@@ -10660,12 +10705,10 @@ int main(int argc, char ** argv) {
         output_printer->print_footer();
     }
 
-    output_printer->print_overall_summary(
-        overall_summary_info(n_ok, ggml_backend_dev_count(), n_ok == ggml_backend_dev_count()));
-
-    if (n_ok != ggml_backend_dev_count()) {
-        return 1;
+    if (require_cases && !ran_tests) {
+        fprintf(stderr, "error: no test case ran (no match or not supported by the selected backend)\n");
     }
-
-    return 0;
+    const bool ok = n_ok == ggml_backend_dev_count() && (!require_cases || ran_tests);
+    output_printer->print_overall_summary(overall_summary_info(n_ok, ggml_backend_dev_count(), ok));
+    return ok ? 0 : 1;
 }
