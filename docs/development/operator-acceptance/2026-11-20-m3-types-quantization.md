@@ -36,4 +36,27 @@ Ryzen 9 9900X，RTX 5060 / driver 615.78.08。使用当前路径下 `build-opera
 
 Vulkan 普通整数模式设 `GGML_VK_DISABLE_COOPMAT2=1 GGML_VK_DISABLE_COOPMAT2_DECODE_VECTOR=1 GGML_VK_DISABLE_COOPMAT=1`；再设 `GGML_VK_DISABLE_INTEGER_DOT_PRODUCT=1 GGML_VK_DISABLE_MMVQ=1` 为浮点对照。保留 KHR coopmat 时，在这张卡上仅关闭 CM2 **不**足以命中整数 MM/MM-ID。用 `ggml_vk_dispatch_pipeline` 证据判定实际选择，不用 pipeline 创建日志代替。
 
-`build-operators-m3/evidence/` 保存日志、逐任务复验命令/退出状态、`types-probe.cpp`、`tq-f16-probe.cpp` 和 BLAKE3 manifest。未验收 HIP/MUSA、Metal、RISC-V/SpaceMIT、SYCL、OpenCL、CANN、OpenVINO、其他 Vulkan 设备或吞吐量。若提交，按 C04 类型与 C09 的 IQ / TQ 依赖边界拆分；当前仅留在开发 worktree，未提交或更新 Draft PR #156。
+`build-operators-m3/evidence/` 保存日志、逐任务复验命令/退出状态、`types-probe.cpp`、`tq-f16-probe.cpp` 和 BLAKE3 manifest。未验收 HIP/MUSA、Metal、RISC-V/SpaceMIT、SYCL、OpenCL、CANN、OpenVINO、其他 Vulkan 设备或吞吐量。M3 已在开发分支提交为 `ccfc624abbd7a0b51cf89a7d6c31eb893b3ba8a1`，未更新 Draft PR #156。独立 P5 可按 C04 类型与 C09 的 IQ / TQ 依赖边界拆分评审。
+
+## P5 基线预检（2026-11-21）
+
+核对当时的 `tc-mb/llama.cpp-omni:master@350a835d5f8215145aa210a7df0f67e8877b5d6e`：M3 不能在该树原样交付。C04 的 CUDA BF16 `RMS_NORM` 沿用 P2/B12 的 Y/Z 循环与封顶分发（dev 提交 `c64b5c69bf253504973e2628fb083e52c1caa0f1`），维护用例要求 `ne[2]` 和 `ne[3]` 各跨过 65535。P4 只改音频通路，不提供这个前置；该基点和 P4 本地提交上均复现了相关冲突。另外还有 Vulkan `supports_op` 与测试上下文冲突，不能在基线未就绪时宣称已完整移植。
+
+在单独的 `llama.cpp-omni-p5` / `verify/p5-m3-on-p156` 上用 #156 的本地快照 `cae9ca55dbc374662fb86e77675ef2f40b23acc0` 做**仅本地预演**。M3 的 28 个源码与维护测试文件可原样导入，暂存树为 `ff531cf97e811bb6487bcebe5750ac959632cfda`；临时索引逆向应用后回到快照树 `661cb9d5062156882348c5ba968105a496cc6ace`。不含 P4，不改变当时 #156 的 worktree/分支。这份预演不是目标树验收；实际基线与下一步见[主控路线图](../upstream-operator-packages.zh.md#6-next-action全局唯一执行指针)。
+
+### 本地预演结果
+
+在 `build-p5-rehearsal/{cpu,cuda,vulkan}` 新建 RelWithDebInfo 构建（`GGML_NATIVE=OFF`）；仍使用 Ryzen 9 9900X / RTX 5060，CPU 枚举检查例外仅施于 `test-backend-ops.cpp`。
+
+| 检查 | 结果 |
+|---|---|
+| CPU ASan/UBSan | C04 **287/287**、C09 **52/52**；BF16 RMS 数值 **4/4**，F16 源 `SET_ROWS` 四线程 **3/3**。退出 0，无 sanitizer 报告。 |
+| CUDA C04 | **175/175**；独立 BF16 RMS 数值和调度 **4/4**，另确认 F16 源 `SET_ROWS` 的 CPU 回退。F32 RMS 融合开关各 **55/55**；BF16 RMS memcheck / racecheck 各 **7/7**，分别 **0 errors / 0 hazards**。 |
+| Vulkan validation | C04 **180/180**，独立 BF16 RMS 与 F16 行写入回退到 CPU 符合预期。C09 四模式各 **52/52**，实际执行 IQ 整数 MM/MM-ID 和 IQ4_XS MMV/MMV-ID；TQ 标量 CM2 **10/10**、F16 RHS 两组各 **4/4**（TQ2_0 反量化发射两个工作组），关联量化 **33/33**。退出 0，无 validation 错误。 |
+| CUDA C09 关联回归 | **33/34**、退出 1；唯一失败是 `IQ4_XS MUL_MAT_ID`（`m=73, n=1, k=768, m_v=81`），其他未支持的用例不计为通过。该结果未记为通过。 |
+
+**CUDA C09 基线对照**：候选的同一用例单独执行 12 次有 7 次数值失败。用相同测试驱动、相同过滤与设备配置，改加载从 `cae9ca5` 新建的四个 ggml 库（`ldd` 确认 `ggml`、`ggml-base`、`ggml-cpu`、`ggml-cuda` 均来自基线），同样 7/12 次失败。测试输入为随机生成；这些次数只证明偏差在 P5 之前已存在，不比较两树的失败概率。不删用例、不放宽容差；将其作为独立 CUDA 正确性问题跟踪。
+
+**独立尾行对照**：用另一份 `cae9ca5` 快照新建 CUDA 库，唯一源码差异是 `ggml/src/ggml-cuda/mmvq.cu` 单 token 写回的行边界：`MUL_MAT_ID` 按单个 expert 的输出行范围裁剪，而不是用覆盖整 token 的列步长。使用相同驱动和过滤，原基线 20 次中有 6 次数值失败，实验版 **20/20**；实验版的 CUDA C09 关联矩阵另跑 **34/34**（退出 0）。结果验证了写回边界对这条数值偏差的影响。实验版只验证该写回假设，不是生产修复；未验收融合、读边界、其他设备或最终 `master`。未将改动加入 P5 或 #156。
+
+构建、检查脚本和 job 记录在 `llama.cpp-omni-p5/build-p5-rehearsal/evidence/`，基线对照见 `job-cuda-baseline-iq4.jsonl`，独立写回实验见 `mmvq-tail-write-bound.patch` 和 `job-mmvq-tail-{baseline,build,row-bound}.jsonl`。P5 预演树仍未提交。最终交付前需在包含 P2/B12 的实际目标基线上重新验收，并明确处置这条已知 CUDA 数值失败。
