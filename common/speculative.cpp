@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <iomanip>
 #include <map>
@@ -814,6 +815,14 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
     }
 };
 
+static bool dspark_media_features_enabled() {
+    static const bool enabled = [] {
+        const char * env = std::getenv("LLAMA_DSPARK_MEDIA_FEATURES");
+        return env && std::strcmp(env, "1") == 0;
+    }();
+    return enabled;
+}
+
 // DFlash: block-diffusion drafting with a draft-side KV cache injection
 struct common_speculative_impl_draft_dflash : public common_speculative_impl {
     common_params_speculative_draft params;
@@ -942,8 +951,16 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
             return true;
         }
 
-        if (batch_in.token == nullptr || batch_in.embd != nullptr) {
+        const bool media = batch_in.token == nullptr && batch_in.embd != nullptr;
+        if (media && (!is_dspark || !dspark_media_features_enabled())) {
             return true;
+        }
+        if (batch_in.token == nullptr && !media) {
+            return true;
+        }
+        if (media && (!is_mrope || batch_in.pos == nullptr)) {
+            LOG_ERR("%s: media target-feature injection requires M-RoPE positions\n", __func__);
+            return false;
         }
 
         const int32_t n_tokens = batch_in.n_tokens;
@@ -991,17 +1008,23 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
                     }
                 }
 
+                auto pos_at = [&](int plane, int i) -> llama_pos {
+                    const int row = i_batch_beg[seq_id] + offset + i;
+                    if (media) {
+                        return batch_in.pos[(size_t) plane * batch_in.n_tokens + row];
+                    }
+                    return plane == 3 ? 0 : batch_in.pos[row];
+                };
+
                 // fuse extracted features through DFlash encoder
                 // M-RoPE drafts read 4 position rows per token from embd batches, so pass them explicitly
                 std::vector<llama_pos> enc_pos;
                 if (is_mrope) {
                     enc_pos.resize((size_t) 4 * n_chunk);
-                    for (int32_t i = 0; i < n_chunk; ++i) {
-                        const llama_pos p = batch_in.pos[i_batch_beg[seq_id] + offset + i];
-                        enc_pos[0 * n_chunk + i] = p;
-                        enc_pos[1 * n_chunk + i] = p;
-                        enc_pos[2 * n_chunk + i] = p;
-                        enc_pos[3 * n_chunk + i] = 0;
+                    for (int plane = 0; plane < 4; ++plane) {
+                        for (int32_t i = 0; i < n_chunk; ++i) {
+                            enc_pos[plane * n_chunk + i] = pos_at(plane, i);
+                        }
                     }
                 }
 
@@ -1030,12 +1053,11 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
                 std::memcpy(batch_inject.embd, inp_g, (size_t) n_chunk * n_embd_dec * sizeof(float));
 
                 for (int32_t i = 0; i < n_chunk; ++i) {
-                    const llama_pos p = batch_in.pos[i_batch_beg[seq_id] + offset + i];
-                    batch_inject.pos[i] = p;
+                    batch_inject.pos[i] = pos_at(0, i);
                     if (is_mrope) {
-                        batch_inject.pos[1 * n_chunk + i] = p;
-                        batch_inject.pos[2 * n_chunk + i] = p;
-                        batch_inject.pos[3 * n_chunk + i] = 0;
+                        for (int plane = 1; plane < 4; ++plane) {
+                            batch_inject.pos[plane * n_chunk + i] = pos_at(plane, i);
+                        }
                     }
                     batch_inject.n_seq_id[i]  = 1;
                     batch_inject.seq_id[i][0] = seq_id;
