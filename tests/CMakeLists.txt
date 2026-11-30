@@ -119,6 +119,16 @@ endfunction()
 # build test-tokenizer-0 target once and add many tests
 llama_build(test-tokenizer-0.cpp)
 
+if (APPLE AND GGML_METAL_TESTING AND TARGET ggml-metal)
+    if (BUILD_SHARED_LIBS OR GGML_BACKEND_DL)
+        message(FATAL_ERROR "GGML_METAL_TESTING requires BUILD_SHARED_LIBS=OFF and GGML_BACKEND_DL=OFF")
+    endif()
+    llama_build_and_test(test-metal-alloc.cpp)
+    target_link_libraries(test-metal-alloc PRIVATE ggml-metal)
+    target_include_directories(test-metal-alloc PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src/ggml-metal)
+    target_compile_definitions(test-metal-alloc PRIVATE GGML_METAL_TESTING)
+    set_tests_properties(test-metal-alloc PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 # Internal LES APIs are not exported from Windows shared libraries.
 if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     set(LES_TEST_ENV
