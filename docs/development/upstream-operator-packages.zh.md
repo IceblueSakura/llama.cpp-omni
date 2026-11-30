@@ -1,6 +1,6 @@
 # 上游算子回移主控路线图
 
-> **唯一权威源（SSOT）**，更新日期：2026-11-27。
+> **唯一权威源（SSOT）**，更新日期：2026-11-30。
 >
 > 候选稳定 ID（53 组）索引见 [原始调研底表](upstream-operator-survey.zh.md)（只读）；额外本地疑点见 [扩展调研](upstream-operator-extensions.zh.md)；逐批实测证据与 PR 提交格式规范见 [验收目录](operator-acceptance/README.md)。
 
@@ -8,13 +8,13 @@
 
 ## 1. 基线快照与本机验证边界
 
-- **开发入口**：`/home/sakura/workspace/llm/omni/llama.cpp-omni-operators`，本地分支 `fix/operator-sync`（当前本地 HEAD `97057a3`，领先 `origin/fix/operator-sync@68d5d4e` 4 笔本地提交；原工作区冗余的 `conv-transpose-1d.cu` 与 `test-backend-ops.cpp` 反卷积未提交改动已回退，因为完整实现与测试已独立提交在 `pr/ggml-audio-bf16-ops@a579f7d`）。当前算子回移**阶段性暂缓**，主线优先推进 LES Vulkan 增强。
+- **开发入口**：`/home/sakura/workspace/llm/omni/llama.cpp-omni-operators`，本地分支 `fix/operator-sync`。当前只更新开发基线，算子新增回移仍**阶段性暂缓**，主线优先推进 LES Vulkan 增强。
 - **PR #156 已合并**：2026-11-22 [squash 合入](https://github.com/tc-mb/llama.cpp-omni/pull/156) `tc-mb/llama.cpp-omni:master`，合并提交 `6401b648e9dc7b66f721d055905ccb8efb53a8fc` 与原 PR head `7ba775565bf33578e4720c67175541d75f4e6fdc` 的整棵树一致（`641a3034a8b2e3bc5c5d6ca46aae6be47963594c`）。Linux x86_64/CUDA/Vulkan 与 Apple M5 Metal 的历史验收对应原 PR 树，不代替后续批次复验。
-- **独立 PR 候选（现存 worktree）**：`/home/sakura/workspace/llm/omni/llama.cpp-omni-pr-audio-bf16`，分支 `pr/ggml-audio-bf16-ops@e60a703`（基于 `tc-mb/master@eefebf4`，已同步至个人 fork `origin/pr/ggml-audio-bf16-ops`），包含 3 笔干净提交：`a579f7d`（P4 音频 GPU `POOL_1D` / `PAD_REFLECT_1D` / CUDA `CONV_TRANSPOSE_1D` 含 Token2wav ISTFT 用例）、`d793ffb`（CPU/CUDA BF16 `RMS_NORM` / `SiLU` 与 CPU F16 `SET_ROWS`）、`e60a703`（Vulkan `im2col` BDA 对齐修复）。
+- **PR #164 已合并**：音频 GPU 算子、CUDA `CONV_TRANSPOSE_1D` fallback、CPU/CUDA BF16 `RMS_NORM` / `SiLU`、CPU F16 `SET_ROWS` 及 Vulkan `im2col` BDA 对齐已随 [#164](https://github.com/tc-mb/llama.cpp-omni/pull/164) 合入 `09458487d407385c26f022594ee82e8d97e4fd66`。原 PR 分支和专用 worktree 已删除。
 - **已退役 worktree（磁盘已移除）**：原 `llama.cpp-omni-pr-operators/`（PR #156 快照）、`llama.cpp-omni-p4/`（旧基点 P4 候选）与 `llama.cpp-omni-p5/`（旧预演树）已清理出工作目录；相关历史记录与验收依据继续保留在 `operator-acceptance/` 文档中。
-- **omni 基线**：原开发基点为 `350a835d5f8215145aa210a7df0f67e8877b5d6e`。2026-11-25 独立 PR 分支已基于 `tc-mb/llama.cpp-omni:master@eefebf4`（含 #156–#163）；后续整理新 PR 时重新核对实际目标 SHA，不用开发树或 fork 的 `master` 代替。
+- **omni 基线**：当前为 `tc-mb/master@d364fca45a79728f979909234e542d48853efce8`，原开发基点 `350a835d5f8215145aa210a7df0f67e8877b5d6e` 仅用于解释旧验收。当前本地提交见 `git log --oneline d364fca..HEAD`；后续整理新 PR 时重新核对实际目标 SHA。
 - **固定只读回移来源**：`ggml-org/llama.cpp@61dbf49228c8a96b72e40c89d93cb7c003411f8c`（本地 `/home/sakura/codespace/llama.cpp`，不 fetch）。
-- **进度概览（53 组）**：**19 组随 PR #156 合入（含部分平台/子项切片）+ 5 组已在 dev 验收、待独立 PR（`C01/C02/C04/C06-CUDA/C09`）= 24 组已覆盖**。缺目标平台的 A/B 子项仍按第 4 节暂缓。剩余 29 组绝大多数为硬件/模型暂缓项或可选性能项。
+- **进度概览（53 组）**：**19 组随 #156 合入（含部分平台/子项切片），`C01/C02/C04/C06-CUDA` 随 #164 合入，`C09` 仍为本地回移**。缺目标平台的 A/B 子项仍按第 4 节暂缓。剩余 29 组绝大多数为硬件/模型暂缓项或可选性能项。
 
 | 维度 | 本机实测配置 | 可直接验证范围 | 不可代验（必须暂缓） |
 |---|---|---|---|
@@ -51,15 +51,15 @@
 
 ## 3. 既有交付与候选记录（P1–P9，非本轮分组或执行顺序）
 
-P1–P3 已随 #156 合并。保留 P4/P5 的候选、预演及验收依据，不因重新盘点而丢弃；两者互不依赖，P5 所需的 P2/B12 已合入。P6–P9 是此前的提案。下表的编号、PR 划分和当时的准入建议不预定新一轮排期；当前阶段只看第 6 节。
+P1–P3 已随 #156 合并，P4 和 P5 的 `C04` 随 #164 合并。下表保留 P4/P5 的历史候选、预演及验收依据；P6–P9 是此前的提案。下表的编号、PR 划分和当时的准入建议不预定新一轮排期；当前阶段只看第 6 节。
 
 | 批次 | 目标 PR | 涵盖候选与 dev 来源 | 整批验证门槛 | 整批回退边界 | 当前状态 |
 |---|---|---|---|---|---|
 | **P1** | **PR #156**（增量批 1） | **CPU 正确性收口**：`B04`收口（`959a23d`）+ `B13` x86 quick GELU（`d9ab965`） | 新建 CPU AVX2/AVX-512 ASan/UBSan：`FLASH_ATTN_EXT` + `test-gelu-quick` | 原 PR 栈零 GPU 依赖；上游按 #156 squash 提交交付 | PR 独立复验通过，已随 #156 合并 |
 | **P2** | **PR #156**（增量批 2） | **跨后端视图/步长与大 Dispatch**：`B03`（`bdbb3fb`）+ `B11`（`e094a79`,`c64b5c6`）+ `B12/M1-A`（`4072918`,`23b967c`）+ Metal `GROUP_NORM`（`80d2c0c2c`） | 1 次四后端组合复验：CPU ASan + CUDA + Vulkan validation + Apple M5 Metal validation（`NORM/L2_NORM/GROUP_NORM/RMS_NORM/PAD/SUM/unary/GLU` 含交叠用例） | 依赖 P1（`ops.cpp` 相邻）；是 P3 `norm.cu` 和后续 P5 的前置 | PR 独立复验通过，已随 #156 合并 |
 | **P3** | **PR #156**（增量批 3，**封板**） | **CUDA 量化与同步正确性**：`B08`（`81502de`）+ `B07`（`51f51e2`）+ `B10/M1-B`（`bba8cdf`） | 1 次 CUDA (`GGML_CUDA_FA=ON`)：`test-cuda-quantize` + FA/MMF/MMID/GROUP_NORM/SOFT_MAX + 全量 `compute-sanitizer` (memcheck/racecheck/synccheck) | 原 PR 栈顶；上游按 #156 squash 提交交付 | PR 独立复验通过，已随 #156 合并 |
-| **P4** | **独立 PR #2**（音频通路） | **音频 GPU 通路与 Fallback**：M2（`b6f505e`：`C01` CUDA/Vk `POOL_1D`、`C02` Vk `PAD_REFLECT_1D`）+ `C06` CUDA `conv_transpose_1d` fallback（`72874f559`） | CPU ASan + CUDA memcheck + Vulkan validation：`POOL_1D`/`PAD_REFLECT_1D`/`CONV_TRANSPOSE_1D`；直接 kernel 探针覆盖 `p0`/`d0`/multi-plane，实际 launch 核对 omni GEMM 快路 | 独立 PR，出错整支撤回，不影响 P5 | `3391267` 在[原基点复验通过](operator-acceptance/2026-11-20-p4-audio-gpu.md#独立-pr-候选复验通过)；未发布，待目标 `master` 复验 |
-| **P5** | **独立 PR #3**（类型与量化） | **类型与 Vulkan 量化通路**：M3（`ccfc624`：`C04` CPU/CUDA BF16 RMS 前向 + CPU F16 `SET_ROWS`；`C09` Vk IQ3_S/IQ4_XS + TQ1_0/TQ2_0） | CPU ASan + CUDA memcheck/racecheck + Vulkan 四管线模式（CM2/CM1/int-dot/fp）及实际 `ggml_vk_dispatch_pipeline` 证据 | 独立 PR（组内 C04/C09 代码正交，评审需要时可一刀拆分） | [本地预演完成](operator-acceptance/2026-11-20-m3-types-quantization.md#本地预演结果)，前置已合入；尚无目标 `master` 的基线对照和候选验收 |
+| **P4** | **PR #164**（音频通路） | **音频 GPU 通路与 Fallback**：M2（`b6f505e`：`C01` CUDA/Vk `POOL_1D`、`C02` Vk `PAD_REFLECT_1D`）+ `C06` CUDA `conv_transpose_1d` fallback（`72874f559`） | CPU ASan + CUDA memcheck + Vulkan validation：`POOL_1D`/`PAD_REFLECT_1D`/`CONV_TRANSPOSE_1D`；直接 kernel 探针覆盖 `p0`/`d0`/multi-plane，实际 launch 核对 omni GEMM 快路 | 独立 PR，出错整支撤回，不影响 P5 | 已随 #164 合入；[原基点复验](operator-acceptance/2026-11-20-p4-audio-gpu.md#独立-pr-候选复验通过)仅作历史证据 |
+| **P5** | **PR #164（C04） / 本地（C09）** | **类型与 Vulkan 量化通路**：M3（`ccfc624`：`C04` CPU/CUDA BF16 RMS 前向 + CPU F16 `SET_ROWS`；`C09` Vk IQ3_S/IQ4_XS + TQ1_0/TQ2_0） | CPU ASan + CUDA memcheck/racecheck + Vulkan 四管线模式（CM2/CM1/int-dot/fp）及实际 `ggml_vk_dispatch_pipeline` 证据 | C04 与 C09 独立回退 | C04 已随 #164 合入；C09 [历史预演](operator-acceptance/2026-11-20-m3-types-quantization.md#本地预演结果)不替代发布验收 |
 | **P6** | **独立 PR #4**（*可选性能*） | **低风险确定性与 Vulkan 布局/FA KV**：`D06-CUDA`（`57d04820d`）+ `D10-Vk`（`98d1e92c2`/`ae4893a09`/`70c5f2632`）+ `D07-Vk 可验子集`（`6e093b80e`/`dc72703fc`/`3b83d12b0`/`d2b3eb9b6`） | CUDA + Vulkan (RTX 5060/RADV) 数值与 validation + `MiniCPM5-2B`/`MiniCPM-V-4.7` 固定输入 ≥5 次延迟对照 | 独立 PR，无净收益直接放弃 | 待准入评估 |
 | **P7** | **独立 PR #5**（*可选性能*） | **Vulkan MoE 紧凑 Prepass**：`D02-Vk`（`90c26fcd4` + `966baae76`） | Vulkan `MUL_MAT_ID`（重复 ID/批宽边界/validation）+ `MiniCPM-V-4.7-35B-A3B` Vulkan MoE 端到端实测 | host/shader 私有布局捆绑，必须整批回退 | 待准入评估 |
 | **P8** | **独立 PR #6**（*可选高门槛*） | **CUDA MoE 融合与 MMQ 重构**：`D05-CUDA`（`41ef91f7c`/`3466812d1`）→ `D03`（`69ee2ecc0`/`c49edf096`/`f5222f25c` + 必带 3 fixups `fc9ce6b9d`/`8a1a9b512`/`5d4c8eeb2`）→ `D04-CUDA`（`0fb8f1577`） | 先做 `MiniCPM-V-4.7` profile 确认热点；全量 `compute-sanitizer` + 固定预算端到端实测 | 改动大、高风险；增益不足直接搁置 | 待准入评估 |
@@ -94,24 +94,26 @@ P1–P3 已随 #156 合并。保留 P4/P5 的候选、预演及验收依据，�
 
 ## 6. Next Action（全局唯一执行指针）
 
-> **当前阶段状态（2026-11-27）：算子回移阶段性暂缓，主线优先推进 LES Vulkan 增强。**  
-> 当前活跃执行指针见主仓 [`vulkan-les-direction.zh.md`](../../../llama.cpp-omni/docs/les/vulkan-les-direction.zh.md#3-近期三大验证门控已定序门控-c--门控-b--门控-a)（已定序：**门控 C → 门控 B → 门控 A**）。本工作区已清理与 `pr/ggml-audio-bf16-ops` 重复的未提交代码修改，保持文档与本地提交整洁待恢复。
+> **当前阶段状态：算子回移阶段性暂缓，主线优先推进 LES Vulkan 增强。**
+>
+> 当前活跃执行指针见 [LES HANDOFF](../../../llama.cpp-omni-les-streaming/docs/les/HANDOFF.md#les-next)。
 
 **范围盘点继续保留。** 对每项上游最终行为，核对目标树是否已经具备，并区分「需要同步」「有条件同步」「已有/等价」「不适用」「待判」。只有目标已有、上游最终已撤回，或能说明为什么不属于算子及其必要配套，才从待同步范围移除。不按改动大小、设备是否在手或旧 P 编号筛选。缺硬件只阻塞验收；前置缺失要连同前置一起判断；尚未确认的性能收益不是正确性缺项。
 
-**`fix/operator-sync` 本地已提交进展（相对 `origin/fix/operator-sync@68d5d4e` 领先 4 笔）：**
+**`fix/operator-sync` 本地回移进展（以下 SHA 为新基线上的提交，历史验收页仍保留原实测 SHA）：**
 
-- `68d5d4e`（已推送）：[Vulkan 后端正确性](#下一批vulkan-后端正确性已合入-68d5d4e)（[组合树验收](operator-acceptance/2026-11-24-vulkan-backend-correctness.md)）。
-- `8616a59`（本地）：`ggml: fix permute truncation, batched conv_1d layout, and test filter exit`。
-- `af892cd`（本地）：`ggml-vulkan: fix scalar FA, buffer fills, concat, alias deps, argsort, top_k, and row bounds`。
-- `d44b8f4`（本地）：`ggml-cuda: fix fastdiv UB, strided ROLL, quantized CONCAT, SSM_SCAN races, CPY, FA MMA 512, and snake fusion`。
-- `97057a3`（本地）：`ggml-metal: fix private memset range, CPY dim0, TRI NaN mask, SOLVE_TRI OOB, tensor K-tail, and split GLU`（仅在 Linux 核对构建与通用回归 fixture；**待 Apple M5 真机 Metal 验证**）。
+- `aba47ff`：[Vulkan 后端正确性](#下一批vulkan-后端正确性已合入-68d5d4e)（[组合树验收](operator-acceptance/2026-11-24-vulkan-backend-correctness.md)）。
+- `ca278e4`：`ggml: fix permute truncation, batched conv_1d layout, and test filter exit`。
+- `ec770a8`：`ggml-vulkan: fix scalar FA, buffer fills, concat, alias deps, argsort, top_k, and row bounds`。
+- `aa0cde4`：`ggml-cuda: fix fastdiv UB, strided ROLL, quantized CONCAT, SSM_SCAN races, CPY, FA MMA 512, and snake fusion`。
+- `a9377b6`：`ggml-metal: fix private memset range, CPY dim0, TRI NaN mask, SOLVE_TRI OOB, tensor K-tail, and split GLU`（**待 Apple M5 真机 Metal 验证**）。
+
+**基线同步定向复验（代码树 `23cc010`，RTX 5060）**：优先保留 #156/#164 已吸收或加强的实现；保留本地 Vulkan AVG pooling 的先累加后归一化语义及独有 IQ/TQ、CUDA 和 Metal 修复。CPU 四项 CTest 及 BF16/F16 算子过滤通过；CUDA 两项 CTest 及音频、归一化、类型与布局过滤通过，定向 memcheck 报告 0 错误；Vulkan 音频、`im2col`、排序/三角操作及 IQ/TQ 在启用 Khronos validation 时通过，只有 best-practices 等警告。此处不代替四种 Vulkan pipeline、Metal 真机或全功能批次验收。
 
 **恢复算子回移时的待办入口（暂不展开）：**
-1. 为上述 4 笔本地提交补齐/整理批次验收记录（或决定发布 PR 时从实际目标 `master` 提取并独立复验），以及在 macOS 窗口复验 `97057a3`（Metal）；
+1. 为最后 4 笔算子提交补齐批次验收记录（或决定发布 PR 时从实际目标 `master` 提取并独立复验），以及在 macOS 窗口复验 `a9377b6`（Metal）；
 2. 推进 `C09`（Vulkan IQ/TQ 量化路径 + 在实际目标基线对照 CUDA `IQ4_XS MUL_MAT_ID`，不混入[尾行实验补丁](operator-acceptance/2026-11-20-m3-types-quantization.md#本地预演结果)）；
-3. 决定独立候选 `pr/ggml-audio-bf16-ops@e60a703`（`llama.cpp-omni-pr-audio-bf16/`）的 PR 发布与目标基线复验（P4 fallback、GEMM 快路与 [Token2wav Vulkan 默认路径](https://github.com/tc-mb/llama.cpp-omni/pull/162) 分别验收）；
-4. 按需继续清点 [upstream-operator-scope.tsv](upstream-operator-scope.tsv) 中的剩余待判行。
+3. 按需继续清点 [upstream-operator-scope.tsv](upstream-operator-scope.tsv) 中的剩余待判行。
 
 ### 下一批：Vulkan 后端正确性（已合入 `68d5d4e`）
 
