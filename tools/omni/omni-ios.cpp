@@ -605,6 +605,7 @@ int32_t omni_ios_probe_dit(const char * modelc_path, int32_t iters) {
     if (!modelc_path || !*modelc_path) {
         return -1;
     }
+#if defined(__APPLE__) && defined(ENABLE_COREML)
     if (iters <= 0) {
         iters = 1;
     }
@@ -676,12 +677,17 @@ int32_t omni_ios_probe_dit(const char * modelc_path, int32_t iters) {
     fflush(stderr);
     t2w_dit_free(h);
     return 0;
+#else
+    (void) iters;
+    return -4;
+#endif
 }
 
 int32_t omni_ios_probe_encoder(const char * modelc_path) {
     if (!modelc_path || !*modelc_path) {
         return -1;
     }
+#if defined(__APPLE__) && defined(ENABLE_COREML)
     auto report = [](const char * tag) {
 #if defined(__APPLE__) && TARGET_OS_IPHONE
         struct task_vm_info info;
@@ -732,12 +738,19 @@ int32_t omni_ios_probe_encoder(const char * modelc_path) {
     fflush(stderr);
     clip_coreml_closeModel(model);
     return rc == 0 ? 0 : 2;
+#else
+    return -4;
+#endif
 }
 
 int32_t omni_ios_probe_read_bw(const char * path, int32_t threads, int32_t budget_mb) {
     if (!path || !*path || threads <= 0 || budget_mb <= 0) {
         return -1;
     }
+#ifndef F_NOCACHE
+    // A buffered read would measure the page cache instead of storage.
+    return -4;
+#else
     constexpr size_t kMiB = 1024 * 1024;
     const int flags = O_RDONLY;
     const int fd0 = ::open(path, flags);
@@ -781,8 +794,8 @@ int32_t omni_ios_probe_read_bw(const char * path, int32_t threads, int32_t budge
         for (int t = 0; t < threads; ++t) {
             th.emplace_back([&, t] {
                 const int fd = ::open(path, flags);
-                ::fcntl(fd, F_NOCACHE, 1);
                 if (fd < 0) return;
+                ::fcntl(fd, F_NOCACHE, 1);
                 size_t local = 0;
                 for (size_t i = 0; i < per_thread_blocks; ++i) {
                     off_t off;
@@ -814,6 +827,7 @@ int32_t omni_ios_probe_read_bw(const char * path, int32_t threads, int32_t budge
             (int) threads, seq, rnd, block / 1024, (int) budget_mb);
     fflush(stderr);
     return (int32_t) std::lround(rnd * 100);
+#endif
 }
 
 namespace {

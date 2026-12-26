@@ -25,7 +25,7 @@ typedef struct {
 
 int32_t omni_ios_sample_rate(void);
 
-///
+/// Both probes return -4 when this build has no CoreML support.
 int32_t omni_ios_probe_encoder(const char * modelc_path);
 
 ///
@@ -33,8 +33,7 @@ int32_t omni_ios_probe_encoder(const char * modelc_path);
 int32_t omni_ios_probe_dit(const char * modelc_path, int32_t iters);
 
 ///
-///
-///
+/// Returns -4 on platforms without F_NOCACHE.
 int32_t omni_ios_probe_read_bw(const char * path, int32_t threads, int32_t budget_mb);
 
 ///

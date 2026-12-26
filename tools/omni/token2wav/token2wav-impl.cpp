@@ -8704,6 +8704,7 @@ bool flowGGUFModelRunner::o5_inference(const int32_t * tokens, int64_t count, bo
             o5_->resident_prompt_frames = std::min(o5_->resident_prompt_frames, suffix);
         }
     };
+#ifdef OMNI_HAVE_T2W_DIT_COREML
     if (loader_.decoder() && loader_.decoder()->dit_coreml_ready()) {
         std::unique_ptr<O5Session::Graph> temporary;
         const bool steady = !final && count == 28 && o5_->conf_frames == o5_->conf_att->ne[1] &&
@@ -8801,6 +8802,7 @@ bool flowGGUFModelRunner::o5_inference(const int32_t * tokens, int64_t count, bo
         }
         return true;
     }
+#endif
     std::unique_ptr<O5Session::Graph> temporary;
     const bool steady =
         !final && count == 28 && o5_->conf_frames == o5_->conf_att->ne[1] && o5_->est_frames == o5_->est_att->ne[1];
