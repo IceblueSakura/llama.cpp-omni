@@ -230,7 +230,7 @@ struct mtmd_decoder_pos {
     uint32_t t;
     uint32_t x;
     uint32_t y;
-    uint32_t z; // unused for now, reserved for future use
+    uint32_t z; // canvas origin for MiniCPM-V 4.7 (ZYXT)
 };
 // get position for decoder attention, to be used by M-RoPE models
 // i is the index of the embedding token, ranging from 0 to mtmd_image_tokens_get_n_tokens() - 1
@@ -259,6 +259,16 @@ MTMD_API int32_t mtmd_tokenize(mtmd_context * ctx,
                                const mtmd_input_text * text,
                                const mtmd_bitmap ** bitmaps,
                                size_t n_bitmaps);
+
+// Like mtmd_tokenize, but produce complete frames for decoding with mtmd_helper_eval_chunks.
+// For MiniCPM-V 4.7 each image chunk includes its delimiters and row breaks, whose embeddings
+// require the full text model passed at init to remain alive. For raw image features or
+// consumers that handle the delimiters as text, use mtmd_tokenize instead.
+MTMD_API int32_t mtmd_tokenize_for_decode(mtmd_context * ctx,
+                                          mtmd_input_chunks * output,
+                                          const mtmd_input_text * text,
+                                          const mtmd_bitmap ** bitmaps,
+                                          size_t n_bitmaps);
 
 // returns 0 on success
 // TODO: deprecate
