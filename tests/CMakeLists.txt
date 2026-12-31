@@ -246,7 +246,7 @@ llama_build_and_test(test-backend-ops.cpp)
 llama_build_and_test(test-les-expert-support.cpp)
 
 if (GGML_CPU AND TARGET ggml-cpu AND NOT GGML_BACKEND_DL)
-    foreach(TARGET IN ITEMS test-backward-alias test-gelu-quick)
+    foreach(TARGET IN ITEMS test-backward-alias test-gelu-quick test-cpu-mul-mat)
         add_executable(${TARGET} ${TARGET}.cpp)
         target_link_libraries(${TARGET} PRIVATE ggml ggml-cpu)
         llama_test(${TARGET} LABEL "cpu")

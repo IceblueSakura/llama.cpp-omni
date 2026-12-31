@@ -444,12 +444,20 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
                 src0->type == op->type && src0->nb[0] == ggml_type_size(src0->type) && op->nb[0] == src0->nb[0];
         case GGML_OP_RMS_NORM_BACK:
             return src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
+        case GGML_OP_MUL_MAT:
+            // The Hadamard fast path reads F32 only. The reference path still uses vec_dot.
+            if (ggml_get_op_params_i32(op, 1) == GGML_HINT_SRC0_IS_HADAMARD && src1->type != GGML_TYPE_F32) {
+                return false;
+            }
+            [[fallthrough]];
         case GGML_OP_MUL_MAT_ID: {
-            // A valid GGUF block layout does not imply a CPU expert kernel (e.g. Q8_1).
             const auto * traits = ggml_get_type_traits_cpu(src0->type);
-            return traits->vec_dot != nullptr &&
-                   (src1->type == GGML_TYPE_F32 || src1->type == traits->vec_dot_type ||
-                    (traits->vec_dot_type == GGML_TYPE_F32 && (src1->type == GGML_TYPE_F16 || src1->type == GGML_TYPE_BF16)));
+            if (!traits->vec_dot || src0->nb[0] != ggml_type_size(src0->type) || src1->nb[0] != ggml_type_size(src1->type)) {
+                return false;
+            }
+            // Both CPU kernels can widen F16/BF16 rows into an F32 work buffer.
+            return src1->type == GGML_TYPE_F32 || src1->type == traits->vec_dot_type ||
+                   (traits->vec_dot_type == GGML_TYPE_F32 && (src1->type == GGML_TYPE_F16 || src1->type == GGML_TYPE_BF16));
         }
         case GGML_OP_SET_ROWS:
             return (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16) &&
@@ -465,8 +473,6 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
                 op->type != GGML_TYPE_IQ2_S   &&
                 op->type != GGML_TYPE_IQ1_S   &&
                 op->type != GGML_TYPE_IQ1_M; // missing type_traits.from_float
-        case GGML_OP_MUL_MAT:
-            return src1->type == GGML_TYPE_F32 || src1->type == ggml_get_type_traits_cpu(src0->type)->vec_dot_type;
         case GGML_OP_SOFT_MAX_BACK: {
             if (op->src[0]->type != GGML_TYPE_F32 || op->src[1]->type != GGML_TYPE_F32) {
                 return false;
