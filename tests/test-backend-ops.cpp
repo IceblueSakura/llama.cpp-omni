@@ -2282,6 +2282,32 @@ struct test_get_rows : public test_case {
     }
 };
 
+struct test_get_rows_q4_k_scales : public test_get_rows {
+    test_get_rows_q4_k_scales() : test_get_rows(GGML_TYPE_Q4_K, 256, 4, 4) {}
+
+    std::string vars() override { return test_get_rows::vars() + ",scales=fp16_boundary"; }
+    double max_nmse_err() override { return 0.0; }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        test_case::initialize_tensors(ctx);
+        auto * in = ggml_get_tensor(ctx, "in");
+        // d/16 is exact in half for the first two scales, but loses bits for
+        // the last two. GET_ROWS must return d and 3*d for the two nibbles.
+        const ggml_fp16_t scales[] = {0x1400, 0x0400, 0x0408, 0x0088};
+        const int32_t ids[] = {0, 1, 2, 3};
+        std::vector<uint8_t> block(ggml_type_size(type), 0x31);
+        // Q4_K header: d, dmin = 0, then eight unit scales and zero minima.
+        std::memset(block.data(), 0, 16);
+        std::memset(block.data() + 4,  1, 4);
+        std::memset(block.data() + 12, 1, 4);
+        for (int i = 0; i < m; ++i) {
+            std::memcpy(block.data(), &scales[i], sizeof(scales[i]));
+            ggml_backend_tensor_set(in, block.data(), i*in->nb[1], block.size());
+        }
+        ggml_backend_tensor_set(ggml_get_tensor(ctx, "rows"), ids, 0, sizeof(ids));
+    }
+};
+
 // GGML_OP_GET_ROWS_BACK
 struct test_get_rows_back : public test_case {
     const ggml_type type;
@@ -11089,6 +11115,7 @@ static bool test_backend(ggml_backend_t backend, ggml_backend_dev_t dev, test_mo
                 const bool is_vulkan = strcmp(reg_name, "Vulkan") == 0;
                 const bool is_cuda   = strcmp(reg_name, "CUDA") == 0;
                 if (strcmp(reg_name, "MTL") == 0) {
+                    test_cases.emplace_back(new test_get_rows_q4_k_scales());
                     for (auto type : {GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q8_0}) {
                         test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 4, 3, false, 64, 32, 256));
                         for (int n : {31, 32, 33}) {
