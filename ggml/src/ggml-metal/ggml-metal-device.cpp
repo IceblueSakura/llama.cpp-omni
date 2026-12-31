@@ -749,6 +749,31 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_tiles(ggm
     return res;
 }
 
+// matrix loads require 16-byte aligned addresses for float and 8-byte aligned addresses for half and bfloat
+// ref: https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf (Table 2.5)
+static bool ggml_metal_mul_mm_is_aligned(const ggml_tensor * t) {
+    size_t align = 1;
+
+    switch (t->type) {
+        case GGML_TYPE_F32:  align = 16; break;
+        case GGML_TYPE_F16:  align = 8;  break;
+        case GGML_TYPE_BF16: align = 8;  break;
+        default: break;
+    }
+
+    if ((uintptr_t) t->data % align != 0) {
+        return false;
+    }
+
+    for (int i = 1; i < GGML_MAX_DIMS; ++i) {
+        if (t->ne[i] > 1 && t->nb[i] % align != 0) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_metal_library_t lib, const ggml_tensor * op, size_t src0_offset) {
     char base[256];
     char name[256];
@@ -756,7 +781,9 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
     const ggml_type tsrc0 = op->src[0]->type;
     const ggml_type tsrc1 = op->src[1]->type;
 
-    const bool bc_inp = op->src[0]->ne[0] % 32 != 0;
+    const bool bc_inp = op->src[0]->ne[0] % 32 != 0 ||
+        !ggml_metal_mul_mm_is_aligned(op->src[0]) ||
+        !ggml_metal_mul_mm_is_aligned(op->src[1]);
 
     constexpr int NRA = N_MM_TILE_ROWS;
     constexpr int NRB = N_MM_TILE_COLS;
@@ -1017,12 +1044,14 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0(g
 
     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
-        res = ggml_metal_library_compile_pipeline(lib, base, name, nullptr);
+        ggml_metal_cv_t cv = ggml_metal_cv_init();
+        ggml_metal_cv_set_int32(cv, ne02, FC_MUL_MM + 8);
+        res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
+        ggml_metal_cv_free(cv);
     }
 
-    // one threadgroup covers up to 128 experts; token ids staging is per threadgroup
-    const size_t nth = (size_t) std::min(ne02, 128);
-    res.smem = GGML_PAD(nth * (size_t) ne20 * sizeof(uint16_t), 16);
+    // One thread per expert: count, base offset and one token's staged ids.
+    res.smem = GGML_PAD((size_t) ne02*(2*sizeof(uint32_t) + ne20*sizeof(uint16_t)), 16);
 
     return res;
 }
@@ -1034,7 +1063,9 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
     const ggml_type tsrc0 = op->src[0]->type;
     const ggml_type tsrc1 = op->src[1]->type;
 
-    const bool bc_inp = op->src[0]->ne[0] % 32 != 0;
+    const bool bc_inp = op->src[0]->ne[0] % 32 != 0 ||
+        !ggml_metal_mul_mm_is_aligned(op->src[0]) ||
+        !ggml_metal_mul_mm_is_aligned(op->src[1]);
 
     snprintf(base, 256, "kernel_mul_mm_id_%s_%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1));
     snprintf(name, 256, "%s_bci=%d", base, bc_inp);

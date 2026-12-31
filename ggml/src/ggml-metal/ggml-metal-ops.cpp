@@ -2640,15 +2640,6 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
         props_dev->has_simdgroup_mm && ne00 >= 64 && ne11 > mul_mm_min_columns) {
         //GGML_LOG_INFO("matrix: ne00 = %6d, ne01 = %6d, ne02 = %6d, ne11 = %6d, ne12 = %6d\n", ne00, ne01, ne02, ne11, ne12);
 
-        // some Metal matrix data types require aligned pointers
-        // ref: https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf (Table 2.5)
-        //switch (op->src[0]->type) {
-        //    case GGML_TYPE_F32:  GGML_ASSERT(nb01 % 16 == 0); break;
-        //    case GGML_TYPE_F16:  GGML_ASSERT(nb01 % 8  == 0); break;
-        //    case GGML_TYPE_BF16: GGML_ASSERT(nb01 % 8  == 0); break;
-        //    default: break;
-        //}
-
         // Adjacent B planes using the same matrix can form a single output plane.
         // Keep the original column limit and K order with either pipeline.
         const int64_t batches = int64_t(ne12) * ne13;
@@ -2753,21 +2744,29 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
     return 1;
 }
 
+// Full entry tiles plus at most one partial tile per non-empty expert.
+static int64_t ggml_metal_op_mul_mat_id_max_tiles(const ggml_tensor * op) {
+    const int64_t n_rows = op->src[2]->ne[0]*op->src[2]->ne[1];
+    const int64_t n_experts = op->src[0]->ne[2];
+    const int64_t tiles = (n_rows + GGML_METAL_MM_ID_COLS - 1)/GGML_METAL_MM_ID_COLS + n_experts - 1;
+    return std::min(n_rows, tiles);
+}
+
 size_t ggml_metal_op_mul_mat_id_extra_tpe(const ggml_tensor * op) {
     assert(op->op == GGML_OP_MUL_MAT_ID);
 
-    const int64_t ne02 = op->src[0]->ne[2]; // n_expert
-
-    return ggml_type_size(GGML_TYPE_I32)*ne02;
+    return ggml_type_size(GGML_TYPE_I32)*(1 + 3*ggml_metal_op_mul_mat_id_max_tiles(op));
 }
 
 size_t ggml_metal_op_mul_mat_id_extra_ids(const ggml_tensor * op) {
     assert(op->op == GGML_OP_MUL_MAT_ID);
 
     const int64_t ne02 = op->src[0]->ne[2]; // n_expert
+    const int64_t ne20 = op->src[2]->ne[0]; // n_expert_used
     const int64_t ne21 = op->src[2]->ne[1]; // n_token
 
-    return ggml_type_size(GGML_TYPE_I32)*ne02*ne21;
+    // One entry per (token, slot) plus one padding slot per expert for map0.
+    return ggml_type_size(GGML_TYPE_I32)*(ne20*ne21 + ne02);
 }
 
 int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
@@ -2810,16 +2809,15 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
     // ne21 = n_rows (batch size)
     const int ne21_mm_id_min = 32;
 
-    if (props_dev->has_simdgroup_mm && ne00 >= 64 && (ne21 >= ne21_mm_id_min)) {
-        // some Metal matrix data types require aligned pointers
-        // ref: https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf (Table 2.5)
-        //switch (op->src[0]->type) {
-        //    case GGML_TYPE_F32:  GGML_ASSERT(nb01 % 16 == 0); break;
-        //    case GGML_TYPE_F16:  GGML_ASSERT(nb01 % 8  == 0); break;
-        //    case GGML_TYPE_BF16: GGML_ASSERT(nb01 % 8  == 0); break;
-        //    default: break;
-        //}
-
+    // The prefix sum must fit in a single threadgroup. Fall back to mul_mv_id
+    // for larger expert banks or slot counts without a map0 specialization.
+    ggml_metal_pipeline_with_params map0 = {};
+    if (props_dev->has_simdgroup_mm && ne00 >= 64 && ne21 >= ne21_mm_id_min &&
+            ne02 <= 1024 && (ne20 <= 16 || ne20 == 22)) {
+        map0 = ggml_metal_library_get_pipeline_mul_mm_id_map0(lib, ne02, ne20);
+    }
+    if (map0.pipeline && ne02 <= ggml_metal_pipeline_max_theads_per_threadgroup(map0) &&
+            map0.smem <= props_dev->max_theadgroup_memory_size) {
         // extra buffers for intermediate id mapping
         ggml_metal_buffer_id bid_tpe = bid_dst;
         bid_tpe.offs += ggml_nbytes(op);
@@ -2828,36 +2826,16 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
         bid_ids.offs += ggml_metal_op_mul_mat_id_extra_tpe(op);
 
         {
-            ggml_metal_kargs_mul_mm_id_map0 args = {
-                ne02,
-                ne10,
-                ne11, // n_expert_used (bcast)
-                nb11,
-                nb12,
-                ne21, // n_tokens
-                ne20, // n_expert_used
-                nb21,
-            };
+            ggml_metal_kargs_mul_mm_id_map0 args = { ne21, nb21 };
 
-            auto pipeline = ggml_metal_library_get_pipeline_mul_mm_id_map0(lib, ne02, ne20);
-
-            const size_t smem = pipeline.smem;
-
-            const uint32_t nth = 128; // fixed threadgroup width; experts are tiled across threadgroups
-            GGML_ASSERT(nth <= ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
-
-            GGML_ASSERT(smem <= props_dev->max_theadgroup_memory_size);
-
-            ggml_metal_encoder_set_pipeline(enc, pipeline);
+            ggml_metal_encoder_set_pipeline(enc, map0);
             ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
             ggml_metal_encoder_set_buffer  (enc, bid_src2, 1);
             ggml_metal_encoder_set_buffer  (enc, bid_tpe,  2);
             ggml_metal_encoder_set_buffer  (enc, bid_ids,  3);
 
-            ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
-
-            const int64_t n_ne02_groups = (ne02 + nth - 1) / nth;
-            ggml_metal_encoder_dispatch_threadgroups(enc, n_ne02_groups, 1, 1, nth, 1, 1);
+            ggml_metal_encoder_set_threadgroup_memory_size(enc, map0.smem, 0);
+            ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, ne02, 1, 1);
         }
 
         // this barrier is always needed because the next kernel has to wait for the id maps to be computed
@@ -2878,7 +2856,6 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
                 /*.nb12  =*/ nb12,
                 /*.nb13  =*/ nb13,
                 /*.ne20  =*/ ne20, // n_expert_used
-                /*.ne21  =*/ ne21, // n_tokens
                 /*.ne0   =*/ ne0,
                 /*.ne1   =*/ ne1,
                 /*.r2    =*/ r2,
@@ -2897,8 +2874,8 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
 
             ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
 
-            ggml_metal_encoder_dispatch_threadgroups(enc, (ne21 + GGML_METAL_MM_ID_COLS - 1)/GGML_METAL_MM_ID_COLS,
-                                                    (ne01 + 63)/64, ne02, 128, 1, 1);
+            ggml_metal_encoder_dispatch_threadgroups(enc, ggml_metal_op_mul_mat_id_max_tiles(op),
+                                                    (ne01 + 63)/64, 1, 128, 1, 1);
         }
     } else {
         auto pipeline = ggml_metal_library_get_pipeline_mul_mv_id(lib, op);

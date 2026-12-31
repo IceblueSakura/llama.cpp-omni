@@ -30,10 +30,10 @@ int ggml_metal_op_encode(ggml_metal_op_t ctx, int idx);
 // available ops:
 //
 
-// tokens per expert
+// tile count and (expert, first entry, valid rows) descriptors
 size_t ggml_metal_op_mul_mat_id_extra_tpe(const struct ggml_tensor * op);
 
-// id map [n_tokens, n_expert]
+// compact (token, slot) list grouped by expert
 size_t ggml_metal_op_mul_mat_id_extra_ids(const struct ggml_tensor * op);
 
 // return true if we should use the FA vector kernel for this op

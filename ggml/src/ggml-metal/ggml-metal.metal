@@ -3651,7 +3651,7 @@ void mul_vec_q_n_f32_impl(
         //yb += NSG*NQ*QK4_0;
     }
 
-    device float * dst_f32 = (device float *) dst + im*args.ne0*args.ne1 + r1*args.ne0;
+    device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
     //helper_mv_reduce_and_write<NR0>(dst_f32, sumf, r0, args.ne01, tiisg, sgitg, shmem);
 
@@ -10047,12 +10047,12 @@ kernel void kernel_mul_mm(
         }
     }
 
-    // Store result tile to output matrix (with batch offset)
-    // cT.store handles bounds checking via tD's extents (M, N)
-    device float * dstBatch = (device float *)dst + im * N * M;
-
-    auto tD = tensor(dstBatch, dextents<int32_t, 2>(M, N), array<int, 2>({1, M}));
-    cT.store(tD.slice(ra, rb));
+    // A tensor slice's signed 32-bit byte offset wraps at 2 GiB (llama.cpp #28748).
+    const int tileM = min(NRA, M - ra);
+    const int tileN = min(NRB, N - rb);
+    device float * dstTile = (device float *)dst + (uint64_t) im*N*M + (uint64_t) rb*M + ra;
+    auto tD = tensor(dstTile, dextents<int32_t, 2>(tileM, tileN), array<int, 2>({1, M}));
+    cT.store(tD);
 }
 
 #else
@@ -10233,10 +10233,10 @@ kernel void kernel_mul_mm(
         // if no bounds checks on the output are needed, we can directly write to device memory
         device float * C = (device float *) dst +
             (r0 + 32*(sgitg &  1)) + \
-            (r1 + 16*(sgitg >> 1)) * args.ne0 + im*args.ne1*args.ne0;
+            (uint64_t) (r1 + 16*(sgitg >> 1))*args.ne0 + (uint64_t) im*args.ne1*args.ne0;
 
         for (short i = 0; i < 8; i++) {
-            simdgroup_store(mc[i], C + 8*(i%4) + 8*args.ne0*(i/4), args.ne0, 0, false);
+            simdgroup_store(mc[i], C + 8*(i%4) + (uint64_t) 8*args.ne0*(i/4), args.ne0, 0, false);
         }
     } else {
         // block is smaller than 64x32, we should avoid writing data outside of the matrix
@@ -10252,7 +10252,7 @@ kernel void kernel_mul_mm(
 
         if (sgitg == 0) {
             for (int j = tiitg; j < nr1; j += NR1) {
-                device float  * D  = (device float  *) dst + r0 + (r1 + j)*args.ne0 + im*args.ne1*args.ne0;
+                device float  * D  = (device float  *) dst + r0 + (uint64_t) (r1 + j)*args.ne0 + (uint64_t) im*args.ne1*args.ne0;
                 device float4 * D4 = (device float4 *) D;
 
                 threadgroup float  * C  = temp_str + (j*NR0);
@@ -10274,6 +10274,8 @@ kernel void kernel_mul_mm(
 
 #endif // GGML_METAL_HAS_TENSOR
 
+constant int32_t FC_mul_mm_id_map0_ne02 [[function_constant(FC_MUL_MM + 8)]];
+
 template<short ne20> // n_expert_used
 kernel void kernel_mul_mm_id_map0(
         constant ggml_metal_kargs_mul_mm_id_map0 & args,
@@ -10282,55 +10284,136 @@ kernel void kernel_mul_mm_id_map0(
         device        char * hids,
         threadgroup   char * shmem [[threadgroup(0)]],
         ushort tpitg[[thread_position_in_threadgroup]],
-        ushort   ntg[[threads_per_threadgroup]],
-        uint     tgid[[threadgroup_position_in_grid]]) {
-    // Experts are tiled across threadgroups; shared memory scales with ntg tokens.
-    const uint32_t n_expert = (uint32_t) args.ne02;
-    const uint32_t ide = tgid * (uint32_t) ntg + (uint32_t) tpitg; // expert id
+        ushort   ntg[[threads_per_threadgroup]]) {
+    const short ide = tpitg; // expert id
 
+    // per expert: entry count (pass 1), replaced by the base offset of the slice (pass 2)
+    threadgroup uint32_t * cnt = (threadgroup uint32_t *) (shmem);
+    threadgroup uint32_t * bas = cnt + FC_mul_mm_id_map0_ne02;
+
+    // staging of the ids of ntg tokens
+    threadgroup uint16_t * sids = (threadgroup uint16_t *) (bas + FC_mul_mm_id_map0_ne02);
+
+    // pass 1: count the entries of this expert - every occurrence of this expert within the
+    // ids is an entry (duplicate ids produce multiple entries for the same token)
     uint32_t n_all = 0;
-    threadgroup uint16_t * sids_base = (threadgroup uint16_t *) shmem;
 
     for (int i21 = 0; i21 < args.ne21; i21 += ntg) { // n_tokens
         if (i21 + tpitg < args.ne21) {
             device const int32_t * src2_i32 = (device const int32_t *) (src2 + (i21 + tpitg)*args.nb21);
-            threadgroup uint16_t * sids = sids_base + tpitg*ne20;
 
-            #pragma unroll(ne20)
-            for (short i20 = 0; i20 < ne20; i20++) {
-                sids[i20] = src2_i32[i20];
+            FOR_UNROLL (short i20 = 0; i20 < ne20; i20++) {
+                sids[tpitg*ne20 + i20] = src2_i32[i20];
             }
         }
 
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        if (ide < n_expert) {
-            device int32_t * ids_i32 = (device int32_t *) hids + ide*args.ne21;
-            for (short t = 0; t < ntg; t++) {
-                if (i21 + t >= args.ne21) {
-                    break;
-                }
+        for (short t = 0; t < ntg; t++) {
+            if (i21 + t >= args.ne21) {
+                break;
+            }
 
-                threadgroup const uint16_t * sids = sids_base + t*ne20;
+            threadgroup const uint16_t * sids_t = sids + t*ne20;
 
-                short sel = 0;
-                #pragma unroll(ne20)
-                for (short i20 = 0; i20 < ne20; i20++) {
-                    sel += ((uint32_t) sids[i20] == ide)*(i20 + 1);
-                }
-
-                ids_i32[n_all] = (i21 + t)*ne20 + sel - 1;
-
-                n_all += sel > 0;
+            FOR_UNROLL (short i20 = 0; i20 < ne20; i20++) {
+                n_all += sids_t[i20] == ide;
             }
         }
 
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
-    if (ide < n_expert) {
-        device uint32_t * tpe_u32 = (device uint32_t *) htpe;
-        tpe_u32[ide] = n_all;
+    cnt[ide] = n_all;
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // exclusive prefix sum over the counts: the entries of this expert start at bas[ide] -
+    // every slice is padded by one entry for the uniform dummy store of pass 2 - and emit the
+    // entry tile descriptors of kernel_mul_mm_id: (expert, first entry, valid rows) per tile
+    if (tpitg == 0) {
+        constexpr uint32_t NTILE = GGML_METAL_MM_ID_COLS;
+
+        uint32_t base = 0;
+        uint32_t tile = 0;
+
+        device uint32_t * tpe_u32 = (device uint32_t *) (htpe);
+
+        for (int e = 0; e < FC_mul_mm_id_map0_ne02; ++e) {
+            const uint32_t n = cnt[e];
+
+            bas[e] = base;
+
+            for (uint32_t k = 0; k < n; k += NTILE) {
+                tpe_u32[1 + 3*tile    ] = e;
+                tpe_u32[1 + 3*tile + 1] = base + k;
+                tpe_u32[1 + 3*tile + 2] = n - k < NTILE ? n - k : NTILE;
+
+                tile++;
+            }
+
+            base += n + 1;
+        }
+
+        tpe_u32[0] = tile;
+    }
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // pass 2: write the entries of this expert into its slice of the compact list
+    device int32_t * ids_i32 = (device int32_t *) (hids);
+
+    uint32_t ient = bas[ide];
+
+    for (int i21 = 0; i21 < args.ne21; i21 += ntg) { // n_tokens
+        if (i21 + tpitg < args.ne21) {
+            device const int32_t * src2_i32 = (device const int32_t *) (src2 + (i21 + tpitg)*args.nb21);
+
+            FOR_UNROLL (short i20 = 0; i20 < ne20; i20++) {
+                sids[tpitg*ne20 + i20] = src2_i32[i20];
+            }
+        }
+
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        for (short t = 0; t < ntg; t++) {
+            if (i21 + t >= args.ne21) {
+                break;
+            }
+
+            threadgroup const uint16_t * sids_t = sids + t*ne20;
+
+            short first = -1;
+            short n_ents = 0;
+
+            FOR_UNROLL (short i20 = 0; i20 < ne20; i20++) {
+                const short hit = sids_t[i20] == ide;
+
+                first = hit && first < 0 ? i20 : first;
+                n_ents += hit;
+            }
+
+            // one store per token for every thread, regardless of the match - conditional
+            // stores of the divergent lanes are very slow - the dummy value of the tokens
+            // without a match lands on the padding slot of this slice and is never read
+            ids_i32[ient] = first >= 0 ? (i21 + t)*ne20 + first : 0;
+
+            if (n_ents > 1) {
+                // duplicate ids: the remaining matches of this token
+                short j = 1;
+
+                FOR_UNROLL (short i20 = 0; i20 < ne20; i20++) {
+                    if (sids_t[i20] == ide && i20 != first) {
+                        ids_i32[ient + j] = (i21 + t)*ne20 + i20;
+                        j += 1;
+                    }
+                }
+            }
+
+            ient += n_ents;
+        }
+
+        threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 }
 
@@ -10366,7 +10449,7 @@ inline void mul_mm_id_tile(
         device const char * hids,
         device       char * dst,
         threadgroup  char * shmem ,
-        uint3  tgpig,
+        int im, int idb, int r0,
         ushort tiitg,
         ushort tiisg,
         ushort sgitg,
@@ -10384,10 +10467,6 @@ inline void mul_mm_id_tile(
     constexpr int NL0 = NK/16;
     constexpr int NL1 = NK/8;
 
-    const int im = tgpig.z; // expert
-    const int r0 = tgpig.y*NR0;
-    const int r1 = tgpig.x*GGML_METAL_MM_ID_COLS;
-
     device const int32_t  * ids_i32 = (device const int32_t  *) (hids);
 
     const short nr0 = min(args.ne0 - r0, NR0);
@@ -10400,10 +10479,10 @@ inline void mul_mm_id_tile(
 
     short il = il0;
 
-    const int id = ids_i32[im*args.ne21 + r1 + lr1];
+    const int id = ids_i32[idb + lr1];
 
     const short i11 = (id % args.ne20) % args.ne11;
-    const short i12 = (id / args.ne20);
+    const int   i12 = id / args.ne20;
     const short i13 = 0;
 
     const uint64_t offset0 = im*args.nb02 + i13*args.nb03;
@@ -10621,12 +10700,12 @@ inline void mul_mm_id_tile(
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     for (short j = sgitg; j < nr1; j += 4) {
-        const int id = ids_i32[im*args.ne21 + r1 + j];
+        const int id = ids_i32[idb + j];
 
         const short ide = id % args.ne20;
-        const short idt = id / args.ne20;
+        const int   idt = id / args.ne20;
 
-        device float  * D  = (device float  *) dst + r0 + ide*args.ne0 + idt*args.ne1*args.ne0;
+        device float  * D  = (device float  *) dst + r0 + (uint64_t) ide*args.ne0 + (uint64_t) idt*args.ne1*args.ne0;
         device float4 * D4 = (device float4 *) D;
 
         threadgroup float  * C  = (threadgroup float  *) shmem + j*NR0;
@@ -10657,20 +10736,24 @@ kernel void kernel_mul_mm_id(
         ushort tiitg[[thread_index_in_threadgroup]],
         ushort tiisg[[thread_index_in_simdgroup]],
         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
-    const int first = tgpig.x*GGML_METAL_MM_ID_COLS;
-    const int remaining = int(((device const uint32_t *) htpe)[tgpig.z]) - first;
-    if (remaining <= 0) {
+    const uint tile = tgpig.x;
+    device const uint32_t * tpe = (device const uint32_t *) htpe;
+    if (tile >= tpe[0]) {
         return;
     }
+    const int im  = tpe[1 + 3*tile];
+    const int idb = tpe[1 + 3*tile + 1];
+    const short nr1 = tpe[1 + 3*tile + 2];
+    const int r0 = tgpig.y*64;
 #ifdef GGML_METAL_HAS_TENSOR
-    if ((is_same<block_q, block_q4_K>::value || is_same<block_q, block_q6_K>::value) && remaining <= 16) {
+    if ((is_same<block_q, block_q4_K>::value || is_same<block_q, block_q6_K>::value) && nr1 <= 16) {
         mul_mm_id_tile<16, S0, S0_4x4, S0_8x8, S1, S1_2x4, S1_8x8, block_q, nl, dequantize_func, T0, T0_4x4, T1, T1_2x4>(
-            args, src0, src1, hids, dst, shmem, tgpig, tiitg, tiisg, sgitg, remaining);
+            args, src0, src1, hids, dst, shmem, im, idb, r0, tiitg, tiisg, sgitg, nr1);
         return;
     }
 #endif
     mul_mm_id_tile<GGML_METAL_MM_ID_COLS, S0, S0_4x4, S0_8x8, S1, S1_2x4, S1_8x8, block_q, nl, dequantize_func, T0, T0_4x4, T1, T1_2x4>(
-        args, src0, src1, hids, dst, shmem, tgpig, tiitg, tiisg, sgitg, min(remaining, GGML_METAL_MM_ID_COLS));
+        args, src0, src1, hids, dst, shmem, im, idb, r0, tiitg, tiisg, sgitg, nr1);
 }
 
 #define QK_NL 16

@@ -4565,21 +4565,41 @@ struct test_mul_mat_id : public test_case {
     }
 };
 
+// Every occurrence needs its own row, even when a token routes two slots to
+// the same expert. Exercise multiple tiles of expert 0 and a sparse last expert.
+struct test_mul_mat_id_dup : public test_mul_mat_id {
+    test_mul_mat_id_dup(ggml_type type, int experts, int tokens, bool broadcast)
+        : test_mul_mat_id(type, GGML_TYPE_F32, experts, 3, broadcast, 64, tokens, 256) {}
+
+    std::string vars() override { return test_mul_mat_id::vars() + ",dup=1"; }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        test_mul_mat_id::initialize_tensors(ctx);
+        auto * ids = ggml_get_tensor(ctx, "ids");
+        const int32_t row[] = {0, 0, n_mats - 1};
+        for (int64_t t = 0; t < n; ++t) {
+            ggml_backend_tensor_set(ids, row, t*ids->nb[1], sizeof(row));
+        }
+    }
+};
+
 // Complement the upstream A-view cases with B-only batch/token strides.
 struct test_mul_mat_rhs_view : public test_case {
     const int64_t n;
     const bool use_id;
+    const bool unaligned;
 
-    test_mul_mat_rhs_view(int64_t n, bool use_id) : n(n), use_id(use_id) {}
+    test_mul_mat_rhs_view(int64_t n, bool use_id, bool unaligned = false) : n(n), use_id(use_id), unaligned(unaligned) {}
 
-    std::string vars() override { return VARS_TO_STR2(n, use_id); }
+    std::string vars() override { return VARS_TO_STR2(n, use_id) + (unaligned ? ",unaligned=1" : ""); }
     std::string op_desc(ggml_tensor *) override { return "MUL_MAT_RHS_VIEW"; }
     double max_nmse_err() override { return 5e-4; }
 
     ggml_tensor * build_graph(ggml_context * ctx) override {
         auto a = ggml_new_tensor_3d(ctx, n <= 4 ? GGML_TYPE_F32 : GGML_TYPE_F16, 64, 8, 4);
-        auto backing = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 64, (use_id ? 2 : n) + 8, use_id ? n : 4);
-        auto b = ggml_view_3d(ctx, backing, 64, use_id ? 2 : n, use_id ? n : 4, backing->nb[1], backing->nb[2], 0);
+        auto backing = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, unaligned ? 65 : 64, (use_id ? 2 : n) + 8, use_id ? n : 4);
+        auto b = ggml_view_3d(ctx, backing, 64, use_id ? 2 : n, use_id ? n : 4, backing->nb[1], backing->nb[2],
+                              unaligned ? sizeof(float) : 0);
         if (use_id) {
             auto ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 2, n);
             ggml_set_name(ids, "ids");
@@ -11068,6 +11088,22 @@ static bool test_backend(ggml_backend_t backend, ggml_backend_dev_t dev, test_mo
                 const bool is_cpu    = ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU;
                 const bool is_vulkan = strcmp(reg_name, "Vulkan") == 0;
                 const bool is_cuda   = strcmp(reg_name, "CUDA") == 0;
+                if (strcmp(reg_name, "MTL") == 0) {
+                    for (auto type : {GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q8_0}) {
+                        test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 4, 3, false, 64, 32, 256));
+                        for (int n : {31, 32, 33}) {
+                            test_cases.emplace_back(new test_mul_mat_id_dup(type, 4, n, false));
+                        }
+                    }
+                    // One thread per expert at the limit, then the mul_mv_id fallback.
+                    for (int experts : {1024, 1025}) {
+                        test_cases.emplace_back(new test_mul_mat_id_dup(GGML_TYPE_Q4_K, experts, 33, true));
+                    }
+                    test_cases.emplace_back(new test_mul_mat_rhs_view(33, false, true));
+                    test_cases.emplace_back(new test_mul_mat_rhs_view(33, true, true));
+                    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32, 131, 137, 128,
+                                                             {2, 1}, {2, 1}, {0, 1, 2, 3}, 0, 1, 133, 4));
+                }
 #ifdef GGML_CANN_KQUANTS
                 if (is_cpu || strcmp(reg_name, "CANN") == 0) {
                     test_cases.emplace_back(new test_mul_mat_f32_gate(1));
